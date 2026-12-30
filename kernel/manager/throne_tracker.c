@@ -15,6 +15,7 @@
 #include <linux/cred.h>
 
 #include "policy/allowlist.h"
+#include "policy/uid_policy.h"
 #include "apk_sign.h"
 #include "klog.h" // IWYU pragma: keep
 #include "ksu.h"
@@ -23,6 +24,22 @@
 #include "compat/kernel_compat.h"
 
 uid_t ksu_manager_appid = KSU_INVALID_APPID;
+
+void ksu_set_manager_appid(uid_t appid)
+{
+    bool changed;
+
+    mutex_lock(&ksu_uid_policy_mutex);
+    changed = ksu_manager_appid != appid;
+    if (changed) {
+        WRITE_ONCE(ksu_manager_appid, appid);
+        ksu_uid_policy_changed();
+    }
+    mutex_unlock(&ksu_uid_policy_mutex);
+
+    if (changed)
+        ksu_uid_policy_notify();
+}
 
 static char manager_pkg[KSU_MAX_PACKAGE_NAME];
 static bool manager_uid_override;
@@ -185,7 +202,7 @@ void search_manager(const char *path, int depth, struct list_head *uid_data)
 			struct file *file;
 
 			if (!stop) {
-				file = ksu_filp_open_compat(pos->dirpath, O_RDONLY | O_NOFOLLOW, 0);
+				file = ksu_filp_open_compat(pos->dirpath, O_RDONLY | O_NOFOLLOW | O_DIRECTORY, 0);
 				if (IS_ERR(file)) {
 					pr_debug("Failed to open directory: %s, err: %ld\n",
 						pos->dirpath, PTR_ERR(file));
@@ -370,7 +387,7 @@ static bool do_track_throne_core(bool prune_only)
 			manager_uid_override = false;
 			manager_pkg[0] = '\0';
 			ksu_invalidate_manager_uid();
-			goto prune;
+			/* A single packages.list update can also install its replacement. */
 		}
 		pr_debug("Searching manager...\n");
 		search_manager("/data/app", 2, &uid_list);
